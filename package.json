@@ -2,8 +2,16 @@
   "name": "TicTacToe-Project",
   "type": "3d",
   "uuid": "345b8ab5-10c9-4b7c-ae54-9c640617e024",
-  "version": "3.1.1",
+  "version": "3.8.8",
   "creator": {
-    "version": "3.1.1"
+    "version": "3.8.8"
+  },
+  "private": true,
+  "scripts": {
+    "postinstall": "node scripts/sync-colyseus-sdk.cjs",
+    "sdk:sync": "node scripts/sync-colyseus-sdk.cjs"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "0.18.10"
   }
 }

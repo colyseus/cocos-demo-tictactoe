@@ -1,28 +1,18 @@
-# Welcome to Colyseus!
+# Tic Tac Toe server
 
-This project has been created using [⚔️ `create-colyseus-app`](https://github.com/colyseus/create-colyseus-app/) - an npm init template for kick starting a Colyseus project in TypeScript.
+Requires Node.js 22 or newer.
 
-[Documentation](http://docs.colyseus.io/)
-
-## :crossed_swords: Usage
-
-```
+```sh
+npm ci
 npm start
 ```
 
-## Structure
+Listens on port 2567 by default. Set `PORT` to use another port.
 
-- `index.ts`: main entry point, register an empty room handler and attach [`@colyseus/monitor`](https://github.com/colyseus/colyseus-monitor)
-- `src/rooms/MyRoom.ts`: an empty room handler for you to implement your logic
-- `src/rooms/schema/MyRoomState.ts`: an empty schema used on your room's state.
-- `loadtest/example.ts`: scriptable client for the loadtest tool (see `npm run loadtest`)
-- `package.json`:
-    - `scripts`:
-        - `npm start`: runs `ts-node-dev index.ts`
-        - `npm run loadtest`: runs the [`@colyseus/loadtest`](https://github.com/colyseus/colyseus-loadtest/) tool for testing the connection, using the `loadtest/example.ts` script.
-- `tsconfig.json`: TypeScript configuration file
+- `src/server.ts` creates the server and registers the `tictactoe` room.
+- `src/rooms/tictactoe.ts` holds synchronized state, validates moves, manages the 10-second turn timer, and allows 20 seconds for reconnection.
+- `src/index.ts` starts the server.
 
+Run `npm test` for the WebSocket integration tests. Run `npm run build` to compile TypeScript into `lib/`.
 
-## License
-
-MIT
+See the [project README](../README.md) for Cocos client setup.

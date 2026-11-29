@@ -1,173 +1,144 @@
-
-import { _decorator, Component, Node, systemEvent, SystemEvent, Vec2, Label, Color } from 'cc';
+import { _decorator, Component, Node, input, Input, Vec2, Label, Color } from 'cc';
 import { Board } from './board';
-import Colyseus, { Room } from 'db://colyseus-sdk/colyseus.js';
+import Colyseus, { Client, Room } from 'db://colyseus-sdk/colyseus.js';
 
 const { ccclass, property } = _decorator;
+
 @ccclass('SceneManager')
 export class SceneManager extends Component {
-  
-    //Server connection settings
-    @property
-    private serverURL : string = "localhost";
-    @property
-    private port : string = "2567";
+    @property private serverURL = 'localhost';
+    @property private port = '2567';
+    @property private useSSL = false;
 
-    //UI Nodes
-    @property({type:Node})
-    private menuNode : Node | null = null;
-    @property({type:Node})
-    private lobbyNode : Node | null = null;
-    @property({type:Node})
-    private gameNode : Node | null = null;
-    @property({type:Node})
-    private endgameNode : Node | null = null;
+    @property({ type: Node }) private menuNode: Node | null = null;
+    @property({ type: Node }) private lobbyNode: Node | null = null;
+    @property({ type: Node }) private gameNode: Node | null = null;
+    @property({ type: Node }) private endgameNode: Node | null = null;
+    @property({ type: Board }) private board: Board | null = null;
+    @property({ type: Label }) private statusText: Label | null = null;
+    @property({ type: Label }) private resultsText: Label | null = null;
+    @property({ type: Label }) private timerText: Label | null = null;
 
-    //Game Elements
-    @property({type : Board})
-    private board : Board | null = null;
-    @property({type : Label})
-    private statusText : Label | null = null;
-    @property({type : Label})
-    private resultsText : Label | null = null;
-    @property({type:Label})
-    private timerText : Label | null = null;
+    private gameState = 'MENU';
+    private client!: Client;
+    private room: Room | null = null;
+    private reconnecting = false;
+    private disposed = false;
 
-    //local private variables
-    private gameState : string = "MENU";
-    private client : Colyseus.Client | null = null;
-    private room : Colyseus.Room | null = null;
-    private countdownInterval : any;
-
-    onLoad(){
-        let endpoint : string = `ws://${this.serverURL}:${this.port}`;
-        this.client = new Colyseus.Client(endpoint);
+    onLoad() {
+        this.client = new Colyseus.Client(`${this.useSSL ? 'https' : 'http'}://${this.serverURL}:${this.port}`);
         this.resetGame();
     }
 
-    resetGame(){
-        this.gameState = "MENU";
+    onEnable() {
+        input.on(Input.EventType.TOUCH_START, this.startGame, this);
+    }
+
+    onDisable() {
+        input.off(Input.EventType.TOUCH_START, this.startGame, this);
+    }
+
+    onDestroy() {
+        this.disposed = true;
+        this.room?.leave();
+        this.room = null;
+    }
+
+    private resetGame() {
+        this.reconnecting = false;
         this.board!.initialize(this);
-        this.handleGameState();
+        this.setScreen('MENU');
     }
 
-    onEnable () {
-        systemEvent.on(SystemEvent.EventType.MOUSE_DOWN, this.handleMouseClick, this);
+    private setScreen(state: string) {
+        this.gameState = state;
+        this.menuNode!.active = state === 'MENU';
+        this.lobbyNode!.active = state === 'LOBBY';
+        this.gameNode!.active = state === 'GAME';
+        this.endgameNode!.active = state === 'ENDGAME';
     }
 
-    onDisable(){
-        this.node.off('mousedown', this.handleMouseClick);
+    private startGame() {
+        if (this.gameState !== 'MENU') return;
+        this.setScreen('LOBBY');
+        void this.connect();
     }
 
-    handleGameState() {
-        this.menuNode!.active = this.gameState == "MENU";
-        this.lobbyNode!.active = this.gameState == "LOBBY";
-        this.gameNode!.active = this.gameState == "GAME";
-        this.endgameNode!.active = this.gameState == "ENDGAME"
-    }
-
-    handleMouseClick(event: any){
-        switch(this.gameState){
-            case "MENU":
-                {
-                    this.gameState = "LOBBY";
-                    this.handleGameState();
-                    this.connect();
-                    break;
-                }
+    private async connect() {
+        try {
+            const room = await this.client.joinOrCreate('tictactoe');
+            if (this.disposed) {
+                await room.leave();
+                return;
+            }
+            this.room = room;
+            // Even a drop immediately after joining can resume this short game.
+            room.reconnection.minUptime = 0;
+            // Render complete snapshots, including the full state sent after reconnect.
+            room.onStateChange(() => this.renderState());
+            room.onDrop(() => {
+                this.reconnecting = true;
+                this.renderState();
+            });
+            room.onReconnect(() => {
+                this.reconnecting = false;
+                this.renderState();
+            });
+            room.onLeave(() => {
+                if (this.room === room) this.showEndgame('Connection closed. Try again.');
+            });
+            room.onError((code, message) => {
+                // A failed reconnect attempt also emits onError. Let the SDK retry;
+                // onLeave handles the final failure when recovery is exhausted.
+                console.warn('Room connection error:', code, message);
+            });
+            this.renderState();
+        } catch (error) {
+            console.error('Unable to join tictactoe:', error);
+            if (!this.disposed) this.showEndgame('Could not connect. Is the server running?');
         }
     }
 
-    async connect () {
-        console.log("Joining game...");
-        this.room = await this.client!.joinOrCreate("tictactoe");
-    
-        let numPlayers = 0;
-        this.room.state.players.onAdd = () => {
-          numPlayers++;
-    
-          if (numPlayers === 2) {
-            this.onJoin();
-          }
+    private renderState() {
+        const room = this.room;
+        if (!room || !room.state?.players) return;
+        const state = room.state;
+        if (state.winner) {
+            this.showEndgame(state.winner === room.sessionId ? 'You win!' : 'You lose!');
+            return;
         }
+        if (state.draw) {
+            this.showEndgame('Draw!');
+            return;
+        }
+        if (state.players.size < 2) return;
 
-        this.room.state.board.onChange = (value: number, index: number) => {
-            const x = index % 3;
-            const y = Math.floor(index / 3);
-            this.board!.set(x, y, value);
-          }
-      
-          this.room.state.listen("currentTurn", (sessionId: string ) => {
-            // go to next turn after a little delay, to ensure "onJoin" gets called before this.
-            setTimeout(() => this.nextTurn(sessionId), 10);
-          });
-      
-          this.room.state.listen("draw", () => this.showEndgame("Draw!"));
-          this.room.state.listen("winner", (sessionId: string) => this.showEndgame(this.room!.sessionId == sessionId ? "You win!" : "You lose!"));
-      
-          this.room.state.onChange = (changes: any) => {
-            console.log("state.onChange =>", changes);
-          }
-      
-          this.room.onError.once(() => {
-            this.showEndgame("And error has occurred, sorry!");
-          });
-    }
-    
-    showWinner (sessionId: string) {
-        this.showEndgame(this.room!.sessionId == sessionId ? "You win!" : "You lose!");
+        this.setScreen('GAME');
+        state.board.forEach((value: number, index: number) => {
+            this.board!.set(index % 3, Math.floor(index / 3), value);
+        });
+        const connected = Array.from(state.players.values()).every(Boolean);
+        this.statusText!.string = this.reconnecting ? 'Reconnecting...' :
+            !connected ? 'Waiting for opponent to reconnect...' :
+            state.currentTurn === room.sessionId ? 'Your move!' : "Opponent's turn...";
+        this.timerText!.string = connected && !this.reconnecting ? String(state.secondsRemaining) : 'Paused';
+        this.timerText!.color = new Color(state.secondsRemaining <= 3 ? '#934e60' : '#000000');
     }
 
-    showEndgame(message : string){
-        this.room!.leave()
+    private showEndgame(message: string) {
+        if (this.gameState === 'ENDGAME' || this.disposed) return;
+        const room = this.room;
+        this.room = null;
+        room?.leave();
         this.resultsText!.string = message;
-        this.gameState = "ENDGAME";
-        this.handleGameState();
-        clearInterval(this.countdownInterval);
-        //Reset afer a time
-        setTimeout(() => {
-            this.resetGame();
-        }, 5000);
+        this.setScreen('ENDGAME');
+        this.scheduleOnce(() => this.resetGame(), 5);
     }
 
-    nextTurn (playerId: string) {
-        if (playerId == this.room!.sessionId) {
-            this.statusText!.string = "Your move!"
-        } else {
-            this.statusText!.string = "Opponent's turn..."
-        }
-
-        this.timerText!.string = "10";
-        this.timerText!.color.set(Color.fromHEX(this.timerText!.color, '#000000'));
+    playerAction(position: Vec2) {
+        const room = this.room;
+        if (!room || this.gameState !== 'GAME' || this.reconnecting) return;
+        if (room.state.currentTurn !== room.sessionId) return;
+        room.send('action', { x: position.x, y: position.y });
     }
-
-
-
-    onJoin(){
-        console.log("Joined game!");
-        this.gameState = "GAME";
-        this.handleGameState();
-        this.countdownInterval = setInterval(this.turnCountdown.bind(this), 1000)
-    }
-
-    turnCountdown () {
-        var currentNumber = parseInt(this.timerText!.string, 10) - 1
-    
-        if (currentNumber >= 0) {
-          this.timerText!.string = currentNumber.toString()
-        }
-    
-        let color = this.timerText!.color;
-        if (currentNumber <= 3) {
-          this.timerText!.color.set(Color.fromHEX(color, '#934e60'));
-        } else {
-            this.timerText!.color.set(Color.fromHEX(color, '#000000'));
-        }
-    
-      }
-
-    playerAction(pos: Vec2){
-        this.room!.send("action", { x: pos.x, y: pos.y })
-    }
-    
 }
