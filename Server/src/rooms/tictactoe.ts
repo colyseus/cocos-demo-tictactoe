@@ -1,157 +1,105 @@
-import { Room, Delayed, Client } from 'colyseus';
+import { Room, Client } from '@colyseus/core';
 import { type, Schema, MapSchema, ArraySchema } from '@colyseus/schema';
 
-const TURN_TIMEOUT = 10
-const BOARD_WIDTH = 3;
+const TURN_SECONDS = 10;
+const RECONNECT_SECONDS = 20;
+const WIDTH = 3;
 
 class State extends Schema {
-  @type("string") currentTurn: string;
-  @type({ map: "boolean" }) players = new MapSchema<boolean>();
-  @type(["number"]) board: number[] = new ArraySchema<number>(0, 0, 0, 0, 0, 0, 0, 0, 0);
-  @type("string") winner: string;
-  @type("boolean") draw: boolean;
+    @type('string') currentTurn = '';
+    @type({ map: 'boolean' }) players = new MapSchema<boolean>();
+    @type(['number']) board = new ArraySchema<number>(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    @type('string') winner = '';
+    @type('boolean') draw = false;
+    @type('number') secondsRemaining = TURN_SECONDS;
 }
 
-export class TicTacToe extends Room<State> {
-  maxClients = 2;
-  randomMoveTimeout: Delayed;
+export class TicTacToe extends Room<{ state: State }> {
+    maxClients = 2;
+    state = new State();
+    private turnDeadline = 0;
 
-  onCreate () {
-    this.setState(new State());
-    this.onMessage("action", (client, message) => this.playerAction(client, message));
-    console.log("Room Created!");
-  }
-
-  onJoin (client: Client) {
-    this.state.players.set(client.sessionId, true);
-
-    if (this.state.players.size === 2) {
-      this.state.currentTurn = client.sessionId;
-      this.setAutoMoveTimeout();
-
-      // lock this room for new users
-      this.lock();
-    }
-  }
-
-  playerAction (client: Client, data: any) {
-    if (this.state.winner || this.state.draw) {
-      return false;
+    onCreate() {
+        this.onMessage('action', (client, message) => this.playerAction(client, message));
+        this.clock.setInterval(() => {
+            if (!this.canPlay()) return;
+            this.state.secondsRemaining = Math.max(0, Math.ceil((this.turnDeadline - this.clock.currentTime) / 1000));
+            if (this.state.secondsRemaining === 0) this.doAutoMove();
+        }, 100);
     }
 
-    if (client.sessionId === this.state.currentTurn) {
-      const playerIds = Array.from(this.state.players.keys());
+    onJoin(client: Client) {
+        this.state.players.set(client.sessionId, true);
+        if (this.state.players.size === 2) {
+            this.state.currentTurn = client.sessionId;
+            this.startTurn();
+            this.lock();
+        }
+    }
 
-      const index = data.x + BOARD_WIDTH * data.y;
+    private canPlay() {
+        return this.state.players.size === 2 &&
+            Array.from(this.state.players.values()).every(Boolean) &&
+            !!this.state.currentTurn && !this.state.winner && !this.state.draw;
+    }
 
-      if (this.state.board[index] === 0) {
-        const move = (client.sessionId === playerIds[0]) ? 1 : 2;
+    playerAction(client: Client, data: unknown) {
+        if (!this.canPlay() || client.sessionId !== this.state.currentTurn) return;
+        if (!data || typeof data !== 'object') return;
+        const { x, y } = data as { x: number; y: number };
+        if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= WIDTH || y < 0 || y >= WIDTH) return;
+        const index = x + WIDTH * y;
+        if (this.state.board[index] !== 0) return;
+
+        const ids = Array.from(this.state.players.keys());
+        const move = client.sessionId === ids[0] ? 1 : 2;
         this.state.board[index] = move;
-
-        if (this.checkWin(data.x, data.y, move)) {
-          this.state.winner = client.sessionId;
-
-        } else if (this.checkBoardComplete()) {
-          this.state.draw = true;
-
+        if (this.checkWin(move)) {
+            this.state.winner = client.sessionId;
+        } else if (this.state.board.every(value => value !== 0)) {
+            this.state.draw = true;
         } else {
-          // switch turn
-          const otherPlayerSessionId = (client.sessionId === playerIds[0]) ? playerIds[1] : playerIds[0];
-
-          this.state.currentTurn = otherPlayerSessionId;
-
-          this.setAutoMoveTimeout();
+            this.state.currentTurn = ids.find(id => id !== client.sessionId)!;
+            this.startTurn();
         }
-
-      }
-    }
-  }
-
-  setAutoMoveTimeout() {
-    if (this.randomMoveTimeout) {
-      this.randomMoveTimeout.clear();
     }
 
-    this.randomMoveTimeout = this.clock.setTimeout(() => this.doRandomMove(), TURN_TIMEOUT * 1000);
-  }
+    private startTurn() {
+        this.state.secondsRemaining = TURN_SECONDS;
+        this.turnDeadline = this.clock.currentTime + TURN_SECONDS * 1000;
+    }
 
-  checkBoardComplete () {
-    return this.state.board
-      .filter(item => item === 0)
-      .length === 0;
-  }
-
-  doRandomMove () {
-    const sessionId = this.state.currentTurn;
-    for (let x=0; x<BOARD_WIDTH; x++) {
-      for (let y=0; y<BOARD_WIDTH; y++) {
-        const index = x + BOARD_WIDTH * y;
-        if (this.state.board[index] === 0) {
-          this.playerAction({ sessionId } as Client, { x, y });
-          return;
+    private doAutoMove() {
+        const index = this.state.board.findIndex(value => value === 0);
+        if (index >= 0) {
+            this.playerAction({ sessionId: this.state.currentTurn } as Client,
+                { x: index % WIDTH, y: Math.floor(index / WIDTH) });
         }
-      }
-    }
-  }
-
-  checkWin (x: any, y: any, move: any) {
-    let won = false;
-    let board = this.state.board;
-
-    // horizontal
-    for(let y = 0; y < BOARD_WIDTH; y++){
-      const i = x + BOARD_WIDTH * y;
-      if (board[i] !== move) { break; }
-      if (y == BOARD_WIDTH-1) {
-        won = true;
-      }
     }
 
-    // vertical
-    for(let x = 0; x < BOARD_WIDTH; x++){
-      const i = x + BOARD_WIDTH * y;
-      if (board[i] !== move) { break; }
-      if (x == BOARD_WIDTH-1) {
-        won = true;
-      }
+    private checkWin(move: number) {
+        const lines = [
+            [0, 1, 2], [3, 4, 5], [6, 7, 8],
+            [0, 3, 6], [1, 4, 7], [2, 5, 8],
+            [0, 4, 8], [2, 4, 6],
+        ];
+        return lines.some(line => line.every(index => this.state.board[index] === move));
     }
 
-    // cross forward
-    if(x === y) {
-      for(let xy = 0; xy < BOARD_WIDTH; xy++){
-        const i = xy + BOARD_WIDTH * xy;
-        if(board[i] !== move) { break; }
-        if(xy == BOARD_WIDTH-1) {
-          won = true;
+    onDrop(client: Client) {
+        this.state.players.set(client.sessionId, false);
+        this.allowReconnection(client, RECONNECT_SECONDS);
+    }
+
+    onReconnect(client: Client) {
+        this.state.players.set(client.sessionId, true);
+        if (this.canPlay()) this.startTurn();
+    }
+
+    onLeave(client: Client) {
+        this.state.players.delete(client.sessionId);
+        if (this.state.currentTurn && !this.state.winner && !this.state.draw) {
+            this.state.winner = Array.from(this.state.players.keys())[0] || '';
         }
-      }
     }
-
-    // cross backward
-    for(let x = 0;x<BOARD_WIDTH; x++){
-      const y =(BOARD_WIDTH-1)-x;
-      const i = x + BOARD_WIDTH * y;
-      if(board[i] !== move) { break; }
-      if(x == BOARD_WIDTH-1){
-        won = true;
-      }
-    }
-
-    return won;
-  }
-
-  onLeave (client: Client) {
-    this.state.players.delete(client.sessionId);
-
-    if (this.randomMoveTimeout) {
-      this.randomMoveTimeout.clear()
-    }
-
-    let remainingPlayerIds = Array.from(this.state.players.keys());
-    if (remainingPlayerIds.length > 0) {
-      this.state.winner = remainingPlayerIds[0]
-    }
-  }
-
 }
-

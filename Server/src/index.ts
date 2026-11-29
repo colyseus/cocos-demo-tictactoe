@@ -1,15 +1,10 @@
-/**
- * IMPORTANT: 
- * ---------
- * Do not manually edit this file if you'd like to use Colyseus Arena
- * 
- * If you're self-hosting (without Arena), you can manually instantiate a
- * Colyseus Server as documented here: 👉 https://docs.colyseus.io/server/api/#constructor-options 
- */
-import { listen } from "@colyseus/arena";
+import { createGameServer } from './server';
 
-// Import arena config
-import arenaConfig from "./arena.config";
-
-// Create and listen on 2567 (or PORT environment variable.)
-listen(arenaConfig);
+const port = Number(process.env.PORT || 2567);
+const server = createGameServer();
+server.listen(port).then(() => {
+    console.log(`Tic Tac Toe server listening on http://localhost:${port}`);
+}).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
